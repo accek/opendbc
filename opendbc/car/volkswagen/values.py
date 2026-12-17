@@ -60,7 +60,10 @@ class CarControllerParams:
   STEER_MAX = 300                          # Max heading control assist torque 3.00 Nm
   STEER_DRIVER_MULTIPLIER = 3              # weight driver torque heavily
   STEER_DRIVER_FACTOR = 1                  # from dbc
+  STEER_DRIVER_EA_SIMULATED = 60           # acspilot: simulated steering inputs to pacify Emergency Assist, 0.6 Nm
 
+  STEER_TIME_MAX = 360                     # acspilot: max time EPS allows uninterrupted HCA steering control
+  STEER_TIME_ALERT = STEER_TIME_MAX - 10   # acspilot: if mitigation fails, soft disengage before EPS timer expires
   STEER_TIME_STUCK_TORQUE = 1.9            # EPS limits same torque to 6 seconds, reset timer 3x within that period
 
   DEFAULT_MIN_STEER_SPEED = 0.4            # m/s, newer EPS racks fault below this speed, don't show a low speed alert
@@ -68,8 +71,20 @@ class CarControllerParams:
   ACCEL_MAX = 2.0                          # 2.0 m/s^2 max acceleration
   ACCEL_MIN = -3.5                         # 3.5 m/s^2 max deceleration
 
+  # acspilot: limits of the stock ACC, driven through its buttons
+  # TODO: adjust to match actual limits which depend on ACC version
+  STOCK_ACC_SET_SPEED_STEP = 10.0 * CV.KPH_TO_MS
+  STOCK_ACC_MIN_SET_SPEED = 30.0 * CV.KPH_TO_MS
+  STOCK_ACC_MAX_SET_SPEED = 250.0 * CV.KPH_TO_MS
+  BTN_STEP = 3
+
+  STOP_DISTANCE = 2.0                      # acspilot: m, gap to the lead kept when reporting the distance to stop
+  V_EGO_STOPPING = 0.5                     # acspilot: m/s, below this a stopping request becomes a hold request
+
   def __init__(self, CP):
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
+
+    self.BUTTONS_AC: list[Button] = []     # acspilot: buttons reported through CarStateAC, MQB only
 
     if CP.flags & VolkswagenFlags.PQ:
       self.LDW_STEP = 5                   # LDW_1 message frequency 20Hz
@@ -173,7 +188,12 @@ class CarControllerParams:
           Button(structs.CarState.ButtonEvent.Type.accelCruise, "GRA_ACC_01", "GRA_Tip_Hoch", [1]),
           Button(structs.CarState.ButtonEvent.Type.decelCruise, "GRA_ACC_01", "GRA_Tip_Runter", [1]),
           Button(structs.CarState.ButtonEvent.Type.cancel, "GRA_ACC_01", "GRA_Abbrechen", [1]),
-          Button(structs.CarState.ButtonEvent.Type.gapAdjustCruise, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [1]),
+        ]
+
+        # acspilot: separate gap up/down controls instead of a single gapAdjustCruise
+        self.BUTTONS_AC = [
+          Button(structs.CarStateAC.ButtonEvent.Type.gapAdjustCruiseUp, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [1]),
+          Button(structs.CarStateAC.ButtonEvent.Type.gapAdjustCruiseDown, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [2]),
         ]
 
       self.LDW_MESSAGES = {
@@ -224,6 +244,7 @@ class VolkswagenFlags(IntFlag):
   ALT_GEAR = 32
   STOCK_KLR_PRESENT = 64
   HAS_BSM = 256  # blind spot monitoring
+  STOCK_LDW_PRESENT = 1 << 16  # acspilot, kept clear of the bits upstream allocates
 
   # Static flags
   PQ = 2

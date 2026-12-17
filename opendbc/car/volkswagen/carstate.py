@@ -7,6 +7,16 @@ from opendbc.car.volkswagen.values import DBC, CanBus, NetworkLocation, Transmis
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
+# ESP_10 per-wheel ESP_*_Fahrtrichtung direction enum.
+ESP_WHEEL_DIRECTION_REVERSE = 1  # 0=forward, 1=reverse, 2=init, 3=invalid/not installed
+
+
+def wheel_direction_sign(direction):
+  # ESP_19 reports unsigned wheel-speed magnitudes; ESP_10 carries the per-wheel travel direction. Only an
+  # explicit reverse negates the magnitude, so a missing/init/invalid direction falls back to forward (the
+  # previous unsigned behavior). Mirrors the GM approach to producing a signed vEgo when reversing.
+  return -1 if direction == ESP_WHEEL_DIRECTION_REVERSE else 1
+
 
 class CarState(CarStateBase):
   def __init__(self, CP, CP_SP):
@@ -25,6 +35,17 @@ class CarState(CarStateBase):
     self.curvature_meas = 0.
     self.is_metric = False
 
+    # acspilot, all MQB only
+    self.engine_running = True
+    self.engine_stop_requested = False  # stop-start: engine ECU has commanded an engine stop
+    self.hca_status = None  # last EPS HCA status string (e.g. "READY", "ACTIVE", "INITIALIZING")
+    self.button_states_ac = {button.event_type: False for button in self.CCP.BUTTONS_AC}
+    # raw stock message values forwarded by the carcontroller: the latest frame per message, and every frame
+    # received since the previous step (oldest first)
+    self.stock_values: dict[str, dict] = {}
+    self.stock_frames: dict[str, list[dict]] = {}
+    self.stock_acc_set_speed: float | None = None
+
   def update_button_enable(self, buttonEvents: list[structs.CarState.ButtonEvent]):
     if not self.CP.pcmCruise:
       for b in buttonEvents:
@@ -33,17 +54,19 @@ class CarState(CarStateBase):
           return True
     return False
 
-  def create_button_events(self, pt_cp, buttons):
+  def create_button_events(self, pt_cp, buttons, button_states=None, event_class=structs.CarState.ButtonEvent):
+    if button_states is None:
+      button_states = self.button_states
     button_events = []
 
     for button in buttons:
       state = pt_cp.vl[button.can_addr][button.can_msg] in button.values
-      if self.button_states[button.event_type] != state:
-        event = structs.CarState.ButtonEvent()
+      if button_states[button.event_type] != state:
+        event = event_class()
         event.type = button.event_type
         event.pressed = state
         button_events.append(event)
-      self.button_states[button.event_type] = state
+      button_states[button.event_type] = state
 
     return button_events
 
@@ -79,11 +102,15 @@ class CarState(CarStateBase):
     if self.CP.flags & VolkswagenFlags.KOMBI_PRESENT:
       self.upscale_lead_car_signal = bool(pt_cp.vl["Kombi_03"]["KBI_Variante"])  # Analog vs digital instrument cluster
 
+    # Sign each wheel speed by its ESP_10 travel direction so vEgo goes negative when the car moves
+    # backward (e.g. rolling back on a hill), independent of the selected gear.
+    esp_10 = pt_cp.vl["ESP_10"]
+    esp_19 = pt_cp.vl["ESP_19"]
     self.parse_wheel_speeds(ret,
-      pt_cp.vl["ESP_19"]["ESP_VL_Radgeschw_02"],
-      pt_cp.vl["ESP_19"]["ESP_VR_Radgeschw_02"],
-      pt_cp.vl["ESP_19"]["ESP_HL_Radgeschw_02"],
-      pt_cp.vl["ESP_19"]["ESP_HR_Radgeschw_02"],
+      wheel_direction_sign(esp_10["ESP_VL_Fahrtrichtung"]) * esp_19["ESP_VL_Radgeschw_02"],
+      wheel_direction_sign(esp_10["ESP_VR_Fahrtrichtung"]) * esp_19["ESP_VR_Radgeschw_02"],
+      wheel_direction_sign(esp_10["ESP_HL_Fahrtrichtung"]) * esp_19["ESP_HL_Radgeschw_02"],
+      wheel_direction_sign(esp_10["ESP_HR_Fahrtrichtung"]) * esp_19["ESP_HR_Radgeschw_02"],
     )
 
     if self.CP.flags & VolkswagenFlags.STOCK_HCA_PRESENT:
@@ -125,7 +152,19 @@ class CarState(CarStateBase):
     ret.vEgoCluster = pt_cp.vl["Kombi_01"]["KBI_angez_Geschw"] * CV.KPH_TO_MS
     self.is_metric = not pt_cp.vl["Kombi_01"]["KBI_MFA_v_Einheit_01"]
 
-    self.parse_mlb_mqb_steering_state(ret, pt_cp)
+    # When the stop-start system shuts the engine off, the EPS can drop out and report DISABLED/FAULT.
+    # Track engine-running both to avoid flagging a spurious steering fault and to inhibit steering output
+    # in that window (see carcontroller). MO_Motor_laeuft ("engine running") is the engine ECU's own flag,
+    # so it also covers an engine cut while the car is still rolling. It rides on Motor_14, which is already
+    # on the powertrain bus - unlike Motor_12 (engine RPM), which sits on a bus we don't parse here.
+    self.engine_running = bool(pt_cp.vl["Motor_14"]["MO_Motor_laeuft"])
+    # MO_Motor_laeuft is a late signal: in logged stop-start events it only cleared 0.2-0.45 s AFTER the EPS had
+    # already dropped to INITIALIZING, and it never clears for an aborted stop (stop requested, driver releases the
+    # brake, engine keeps running) even though the EPS still drops out for ~1 s. MO_StartStopp_Motorstopp (engine
+    # stop commanded by the engine ECU) rises ~0.5 s BEFORE the EPS dropout and only ever does so below ~7 km/h, so
+    # the carcontroller uses it to stop steering ahead of the dropout.
+    self.engine_stop_requested = bool(pt_cp.vl["Motor_14"]["MO_StartStopp_Motorstopp"])
+    self.parse_mlb_mqb_steering_state(ret, pt_cp, engine_running=self.engine_running)
 
     ret.gasPressed = pt_cp.vl["Motor_20"]["MO_Fahrpedalrohwert_01"] > 0
     ret.espActive = bool(pt_cp.vl["ESP_21"]["ESP_Eingriff"])
@@ -148,6 +187,56 @@ class CarState(CarStateBase):
 
     self.frame += 1
     return ret, ret_sp
+
+  def update_ac(self, can_parsers) -> structs.CarStateAC:
+    # acspilot: MQB only
+    if self.CP.flags & (VolkswagenFlags.PQ | VolkswagenFlags.MLB | VolkswagenFlags.MEB):
+      return super().update_ac(can_parsers)
+
+    pt_cp = can_parsers[Bus.pt]
+    cam_cp = can_parsers[Bus.cam]
+    ext_cp = pt_cp if self.CP.networkLocation == NetworkLocation.fwdCamera else cam_cp
+
+    ret_ac = structs.CarStateAC()
+
+    ret_ac.accFaultedTemporary = pt_cp.vl["TSK_06"]["TSK_Status"] == 6 or \
+                                 ext_cp.vl["ACC_06"]["ACC_Status_ACC"] == 6
+    ret_ac.screenBrightness = pt_cp.vl["Dimmung_01"]["DI_KL_58xd"] / 100.0
+    ret_ac.buttonEvents = self.create_button_events(pt_cp, self.CCP.BUTTONS_AC, self.button_states_ac,
+                                                    event_class=structs.CarStateAC.ButtonEvent)
+
+    # Stock messages forwarded by the carcontroller while the stock ACC is in control
+    self.update_stock_values("LH_EPS_03", pt_cp)
+    self.update_stock_values("GRA_ACC_01", pt_cp)
+    # LKAS HUD (LDW_02) is forwarded regardless of networkLocation; on gateway cars the cluster otherwise
+    # sees the lane-assist frame go missing and shows a continuous LKAS fault. Only when the stock camera
+    # actually emits LDW_02 (STOCK_LDW_PRESENT), so cars/routes without it don't fail can_valid.
+    if self.CP.flags & VolkswagenFlags.STOCK_LDW_PRESENT:
+      self.update_stock_values("LDW_02", cam_cp)
+
+    if self.CP.openpilotLongitudinalControl:
+      self.update_stock_values("ACC_02", ext_cp)
+      self.update_stock_values("ACC_04", ext_cp)
+      self.update_stock_values("ACC_06", ext_cp)
+      self.update_stock_values("ACC_07", ext_cp)
+      self.update_stock_values("ACC_13", ext_cp)
+      self.update_stock_values("TSK_06", pt_cp)
+      stock_acc_status = ext_cp.vl["ACC_06"]["ACC_Status_ACC"]
+      stock_acc_desired_accel = ext_cp.vl["ACC_06"]["ACC_Sollbeschleunigung_02"]
+      ret_ac.stockAccOverride = (stock_acc_status in (3, 4) and stock_acc_desired_accel < 3.005) or stock_acc_status in (5, 6, 7)
+      self.stock_acc_set_speed = ext_cp.vl["ACC_02"]["ACC_Wunschgeschw_02"] * CV.KPH_TO_MS
+
+    return ret_ac
+
+  def update_stock_values(self, msg_name, cp):
+    self.stock_values[msg_name] = cp.vl[msg_name]
+    # All frames of this message received since the previous step, oldest first. When the card lags, two
+    # stock frames can arrive in one step; forwarding only the latest would skip a counter on the car bus
+    # (one gap is tolerated by the ECUs and by panda safety, but a lagging card at startup used to skip
+    # counters on every forwarded message at once, which is what stalled the ACC streams).
+    vl_all = cp.vl_all[msg_name]
+    n = len(vl_all["COUNTER"]) if "COUNTER" in vl_all else 0
+    self.stock_frames[msg_name] = [{sig: vals[i] for sig, vals in vl_all.items()} for i in range(n)]
 
   def update_pq(self, pt_cp, cam_cp, ext_cp) -> tuple[structs.CarState, structs.CarStateSP]:
     ret = structs.CarState()
@@ -393,19 +482,26 @@ class CarState(CarStateBase):
       self.low_speed_alert = False
     return self.low_speed_alert
 
-  def parse_mlb_mqb_steering_state(self, ret, pt_cp):
+  def parse_mlb_mqb_steering_state(self, ret, pt_cp, engine_running=True):
     ret.steeringAngleDeg = pt_cp.vl["LWI_01"]["LWI_Lenkradwinkel"] * (1, -1)[int(pt_cp.vl["LWI_01"]["LWI_VZ_Lenkradwinkel"])]
     ret.steeringRateDeg = pt_cp.vl["LWI_01"]["LWI_Lenkradw_Geschw"] * (1, -1)[int(pt_cp.vl["LWI_01"]["LWI_VZ_Lenkradw_Geschw"])]
     ret.steeringTorque = pt_cp.vl["LH_EPS_03"]["EPS_Lenkmoment"] * (1, -1)[int(pt_cp.vl["LH_EPS_03"]["EPS_VZ_Lenkmoment"])]
     ret.steeringPressed = abs(ret.steeringTorque) > self.CCP.STEER_DRIVER_ALLOWANCE
 
     hca_status = self.CCP.hca_status_values.get(pt_cp.vl["LH_EPS_03"]["EPS_HCA_Status"])
-    ret.steerFaultTemporary, ret.steerFaultPermanent = self.update_hca_state(hca_status)
+    ret.steerFaultTemporary, ret.steerFaultPermanent = self.update_hca_state(hca_status, engine_running=engine_running)
 
-  def update_hca_state(self, hca_status, in_drive=True):
+  def update_hca_state(self, hca_status, in_drive=True, engine_running=True):
+    # acspilot: remember the raw EPS status so the carcontroller can refuse to command torque unless the EPS reports
+    # READY/ACTIVE (the EPS drops to INITIALIZING for ~1 s around every stop-start engine stop).
+    self.hca_status = hca_status
     # Treat FAULT as temporary for worst likely EPS recovery time, for cars without factory Lane Assist
     # DISABLED means the EPS hasn't been configured to support Lane Assist
     self.eps_init_complete = self.eps_init_complete or (hca_status in ("DISABLED", "READY", "ACTIVE") or self.frame > 600)
+    # acspilot: while the engine is stopped (e.g. by the stop-start system) the EPS reports DISABLED/FAULT; that is
+    # expected and recovers as soon as the engine restarts, so don't surface it as a steering fault.
+    if not engine_running:
+      return False, False
     perm_fault = in_drive and hca_status == "DISABLED" or (self.eps_init_complete and hca_status == "FAULT")
     temp_fault = in_drive and hca_status in ("REJECTED", "PREEMPTED") or not self.eps_init_complete
     return temp_fault, perm_fault
@@ -434,6 +530,12 @@ class CarState(CarStateBase):
     if CP.flags & VolkswagenFlags.STOCK_HCA_PRESENT:
       cam_messages += [
         ("HCA_01", 1),  # From R242 Driver assistance camera, 50Hz if steering/1Hz if not
+      ]
+    if CP.flags & VolkswagenFlags.STOCK_LDW_PRESENT:
+      cam_messages += [
+        # acspilot: LKAS HUD forwarded by the carcontroller. Declared at 1Hz because the camera's send rate varies
+        # with LKAS state (like HCA_01); the lenient timeout avoids false can_valid drops.
+        ("LDW_02", 1),
       ]
 
     return {

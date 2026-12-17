@@ -98,6 +98,8 @@ class CarInterface(CarInterfaceBase):
 
       if 0x126 in fingerprint[2]:  # HCA_01
         ret.flags |= VolkswagenFlags.STOCK_HCA_PRESENT.value
+      if 0x397 in fingerprint[2]:  # LDW_02
+        ret.flags |= VolkswagenFlags.STOCK_LDW_PRESENT.value
       if 0x6B8 in fingerprint[0]:  # Kombi_03
         ret.flags |= VolkswagenFlags.KOMBI_PRESENT.value
 
@@ -129,6 +131,9 @@ class CarInterface(CarInterfaceBase):
         safety_configs[0].safetyParam |= VolkswagenSafetyFlags.LONG_CONTROL.value
         if ret.transmissionType == TransmissionType.manual:
           ret.minEnableSpeed = 4.5
+        if not ret.flags & (VolkswagenFlags.PQ | VolkswagenFlags.MLB):
+          # acspilot: accounts for the lead-distance / ACC_Anhalteweg feeding latency
+          ret.longitudinalActuatorDelay = 0.5
 
     # Per-vehicle overrides
 
@@ -151,5 +156,20 @@ class CarInterface(CarInterfaceBase):
                      car_fw: list[structs.CarParams.CarFw], alpha_long: bool, is_release_sp: bool, docs: bool) -> structs.CarParamsSP:
 
     ret.intelligentCruiseButtonManagementAvailable = not (stock_cp.flags & VolkswagenFlags.MEB)
+
+    return ret
+
+  @staticmethod
+  def _get_params_ac(stock_cp: structs.CarParams, ret: structs.CarParamsAC, candidate, fingerprint: dict[int, dict[int, int]],
+                     car_fw: list[structs.CarParams.CarFw], alpha_long: bool, docs: bool) -> structs.CarParamsAC:
+    # acspilot: cruise/gap extensions (MQB only)
+    if not stock_cp.flags & (VolkswagenFlags.PQ | VolkswagenFlags.MLB | VolkswagenFlags.MEB):
+      ret.stockAccOverrideAvailable = alpha_long
+      ret.stockAccSeparateGapControl = alpha_long
+      ret.accelButtonResumesCruise = False
+      ret.resumeButtonSetsDefaultVCruise = True
+      ret.decelButtonLimitedToVEgoWhenOverriding = False
+      ret.cruiseLongPressReverse = True
+      ret.cruiseLargeStep = 10
 
     return ret

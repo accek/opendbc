@@ -5,6 +5,7 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.volkswagen import mebcan, mlbcan, mqbcan, pqcan
+from opendbc.car.volkswagen.carcontroller_ac import AcspilotCarController
 from opendbc.car.volkswagen.values import CanBus, CarControllerParams, VolkswagenFlags
 from opendbc.sunnypilot.car.volkswagen.icbm import IntelligentCruiseButtonManagementInterface
 
@@ -34,7 +35,7 @@ class HCAMitigation:
     return apply_torque
 
 
-class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterface):
+class CarController(CarControllerBase, AcspilotCarController, IntelligentCruiseButtonManagementInterface):
   def __init__(self, dbc_names, CP, CP_SP):
     super().__init__(dbc_names, CP, CP_SP)
     IntelligentCruiseButtonManagementInterface.__init__(self, CP, CP_SP)
@@ -62,7 +63,13 @@ class CarController(CarControllerBase, IntelligentCruiseButtonManagementInterfac
     self.gra_acc_counter_last = None
     self.hca_mitigation = HCAMitigation(self.CCP)
 
+    self.acspilot_forward = not CP.flags & (VolkswagenFlags.PQ | VolkswagenFlags.MLB | VolkswagenFlags.MEB)
+    self.init_acspilot()
+
   def update(self, CC, CC_SP, CS, now_nanos):
+    if self.acspilot_forward:
+      return self.update_acspilot(CC, CC_SP, CS)
+
     actuators = CC.actuators
     hud_control = CC.hudControl
     can_sends = []

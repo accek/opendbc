@@ -5,6 +5,8 @@ import unittest
 from opendbc.car import DT_CTRL
 from opendbc.car.structs import CarParams
 from opendbc.car.volkswagen.carcontroller import HCAMitigation
+from opendbc.car.volkswagen.carcontroller_ac import steer_inhibited
+from opendbc.car.volkswagen.carstate import CarState, wheel_direction_sign
 from opendbc.car.volkswagen.values import CAR, CarControllerParams as CCP, WMI, match_fw_to_car_fuzzy
 from opendbc.car.volkswagen.fingerprints import FW_VERSIONS
 
@@ -28,6 +30,92 @@ class TestVolkswagenHCAMitigation(unittest.TestCase):
         should_nudge = actuator_value != 0 and frame == self.STUCK_TORQUE_FRAMES
         expected_torque = actuator_value - (1, -1)[actuator_value < 0] if should_nudge else actuator_value
         assert hca_mitigation.update(actuator_value, actuator_value) == expected_torque, f"{frame=}"
+
+class TestVolkswagenSteerFault(unittest.TestCase):
+  """update_hca_state must not raise a spurious steering fault while the engine is stopped (stop-start)."""
+
+  @staticmethod
+  def _carstate(frame=700):
+    # update_hca_state only touches self.eps_init_complete and self.frame, so build a bare instance.
+    cs = object.__new__(CarState)
+    cs.eps_init_complete = False
+    cs.frame = frame  # > 600 so eps_init_complete latches, exercising the post-init fault paths
+    return cs
+
+  def test_disabled_is_perm_fault_when_engine_running(self):
+    # Baseline (unchanged): EPS DISABLED while the engine runs is a permanent steering fault.
+    temp, perm = self._carstate().update_hca_state("DISABLED", in_drive=True, engine_running=True)
+    assert perm and not temp
+
+  def test_fault_when_engine_running(self):
+    # Baseline (unchanged): EPS FAULT after init is a permanent fault; REJECTED is temporary.
+    temp, perm = self._carstate().update_hca_state("FAULT", in_drive=True, engine_running=True)
+    assert perm and not temp
+    temp, perm = self._carstate().update_hca_state("REJECTED", in_drive=True, engine_running=True)
+    assert temp and not perm
+
+  def test_no_fault_when_engine_stopped(self):
+    # Stop-start engine-off: the EPS reports DISABLED/FAULT/REJECTED but it must not surface a steer fault.
+    for status in ("DISABLED", "FAULT", "REJECTED", "PREEMPTED"):
+      with self.subTest(status=status):
+        temp, perm = self._carstate().update_hca_state(status, in_drive=True, engine_running=False)
+        assert not temp and not perm
+
+  def test_active_never_faults(self):
+    temp, perm = self._carstate().update_hca_state("ACTIVE", in_drive=True, engine_running=True)
+    assert not temp and not perm
+
+
+class TestVolkswagenSteerInhibit(unittest.TestCase):
+  """steer_inhibited must hold HCA torque off around MQB stop-start engine stops (timings from logged rlogs)."""
+
+  def test_nominal_not_inhibited(self):
+    for status in ("READY", "ACTIVE"):
+      with self.subTest(status=status):
+        assert not steer_inhibited(standstill=False, engine_running=True, engine_stop_requested=False, hca_status=status)
+
+  def test_standstill(self):
+    assert steer_inhibited(standstill=True, engine_running=True, engine_stop_requested=False, hca_status="ACTIVE")
+
+  def test_engine_stopped(self):
+    assert steer_inhibited(standstill=False, engine_running=False, engine_stop_requested=False, hca_status="ACTIVE")
+
+  def test_engine_stop_requested_leads_dropout(self):
+    # Motor_14.MO_StartStopp_Motorstopp rises ~0.5 s before the EPS drops out, while MO_Motor_laeuft is still set and
+    # the EPS still reports ACTIVE (and MO_Motor_laeuft never clears on an aborted stop): stop steering right away.
+    assert steer_inhibited(standstill=False, engine_running=True, engine_stop_requested=True, hca_status="ACTIVE")
+
+  def test_eps_not_steerable(self):
+    # Reactive gate: the EPS reports INITIALIZING for ~1 s around every engine stop, before MO_Motor_laeuft clears.
+    for status in ("DISABLED", "INITIALIZING", "FAULT", "REJECTED", "PREEMPTED", None):
+      with self.subTest(status=status):
+        assert steer_inhibited(standstill=False, engine_running=True, engine_stop_requested=False, hca_status=status)
+
+  def test_resume_requires_engine_running(self):
+    # On restart the EPS is READY ~0.3 s after the stop request clears, but MO_Motor_laeuft follows up to ~1.3 s later;
+    # resuming on the (conservative) engine-running flag is intended.
+    assert steer_inhibited(standstill=False, engine_running=False, engine_stop_requested=False, hca_status="READY")
+    assert not steer_inhibited(standstill=False, engine_running=True, engine_stop_requested=False, hca_status="READY")
+
+  def test_carstate_records_hca_status(self):
+    cs = TestVolkswagenSteerFault._carstate()
+    for status in ("INITIALIZING", "READY", "ACTIVE"):
+      cs.update_hca_state(status, in_drive=True, engine_running=True)
+      assert cs.hca_status == status
+
+
+class TestVolkswagenWheelDirection(unittest.TestCase):
+  """ESP_10 per-wheel direction signs the unsigned ESP_19 wheel-speed magnitude (GM-style signed vEgo)."""
+
+  def test_reverse_negates(self):
+    assert wheel_direction_sign(1) == -1  # 1 = Rueckwaerts
+
+  def test_forward_init_invalid_stay_positive(self):
+    # 0 = forward, 2 = init, 3 = invalid/not installed -> fall back to forward (previous unsigned behavior)
+    for direction in (0, 2, 3):
+      with self.subTest(direction=direction):
+        assert wheel_direction_sign(direction) == 1
+
 
 class TestVolkswagenPlatformConfigs(unittest.TestCase):
   def test_spare_part_fw_pattern(self):
