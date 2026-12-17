@@ -131,7 +131,14 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
     dbc_names = {bus: cp.dbc_name for bus, cp in self.can_parsers.items()}
     self.CC: CarControllerBase = self.CarController(dbc_names, CP, CP_SP)
 
-  def apply(self, c: structs.CarControl, c_sp: structs.CarControlSP, now_nanos: int | None = None) -> tuple[structs.CarControl.Actuators, list[CanData]]:
+    # acspilot: the AC structs travel as attributes rather than as arguments, so that the signatures every
+    # brand overrides stay identical to upstream's. Brands that don't know about them see the defaults.
+    self.CP_AC = structs.CarParamsAC()
+
+  def apply(self, c: structs.CarControl, c_sp: structs.CarControlSP, now_nanos: int | None = None,
+            c_ac: structs.CarControlACT | None = None) -> tuple[structs.CarControl.Actuators, list[CanData]]:
+    if c_ac is not None:
+      self.CC.CC_AC = c_ac
     if now_nanos is None:
       now_nanos = int(time.monotonic() * 1e9)
     return self.CC.update(c, c_sp, self.CS, now_nanos)
@@ -185,6 +192,11 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
 
     return cls._get_params_sp(car_params, car_params_sp, candidate, fingerprint, car_fw, alpha_long, is_release_sp, docs)
 
+  @classmethod
+  def get_params_ac(cls, car_params, candidate: str, fingerprint: dict[int, dict[int, int]], car_fw: list[structs.CarParams.CarFw],
+                    alpha_long: bool, docs: bool) -> structs.CarParamsAC:
+    return cls._get_params_ac(car_params, structs.CarParamsAC(), candidate, fingerprint, car_fw, alpha_long, docs)
+
   @staticmethod
   @abstractmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint: dict[int, dict[int, int]],
@@ -195,6 +207,12 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
   def _get_params_sp(stock_cp: structs.CarParams, ret: structs.CarParamsSP, candidate, fingerprint: dict[int, dict[int, int]],
                      car_fw: list[structs.CarParams.CarFw], alpha_long: bool, is_release_sp: bool, docs: bool) -> structs.CarParamsSP:
     carlog.debug(f"Car {candidate} does not have a _get_params_sp method, using defaults")
+    return ret
+
+  @staticmethod
+  def _get_params_ac(stock_cp: structs.CarParams, ret: structs.CarParamsAC, candidate, fingerprint: dict[int, dict[int, int]],
+                     car_fw: list[structs.CarParams.CarFw], alpha_long: bool, docs: bool) -> structs.CarParamsAC:
+    carlog.debug(f"Car {candidate} does not have a _get_params_ac method, using defaults")
     return ret
 
   @classmethod
@@ -281,6 +299,7 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
 
     # get CarState
     ret, ret_sp = self.CS.update(self.can_parsers)
+    ret_ac = self.CS.update_ac(self.can_parsers)
 
     ret.canValid = all(cp.can_valid for cp in self.can_parsers.values())
     ret.canTimeout = any(cp.bus_timeout for cp in self.can_parsers.values())
@@ -303,6 +322,7 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
     # save for next iteration
     self.CS.out = ret
     self.CS.out_sp = ret_sp
+    self.CS.out_ac = ret_ac  # acspilot: consumers read CI.CS.out_ac, see __init__
 
     return ret, ret_sp
 
@@ -314,6 +334,7 @@ class CarStateBase(ABC):
     self.car_fingerprint = CP.carFingerprint
     self.out = structs.CarState()
     self.out_sp = structs.CarStateSP()
+    self.out_ac = structs.CarStateAC()
 
     self.cruise_buttons = 0
     self.left_blinker_cnt = 0
@@ -337,6 +358,10 @@ class CarStateBase(ABC):
   @abstractmethod
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     pass
+
+  def update_ac(self, can_parsers) -> structs.CarStateAC:
+    """acspilot: extra car state, called right after update(). Empty unless the brand overrides it."""
+    return structs.CarStateAC()
 
   def parse_wheel_speeds(self, cs, fl, fr, rl, rr, unit=CV.KPH_TO_MS):
     cs.vEgoRaw = sum((fl, fr, rl, rr)) / 4 * unit * self.CP.wheelSpeedFactor
@@ -409,6 +434,7 @@ class CarControllerBase(ABC):
   def __init__(self, dbc_names: dict[StrEnum, str], CP: structs.CarParams, CP_SP: structs.CarParamsSP):
     self.CP = CP
     self.CP_SP = CP_SP
+    self.CC_AC = structs.CarControlAC()  # acspilot: latest value passed to CarInterfaceBase.apply()
     self.frame = 0
     self.secoc_key: bytes = b"00" * 16
 

@@ -168,10 +168,13 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
   CP.fingerprintSource = source
   CP.fuzzyFingerprint = not exact_match
   CP_SP = CarInterface.get_params_sp(CP, candidate, fingerprints, car_fw, alpha_long_allowed, is_release_sp, docs=False)
+  CP_AC = CarInterface.get_params_ac(CP, candidate, fingerprints, car_fw, alpha_long_allowed, docs=False)
 
   sunnypilot_interfaces(CarInterface, CP, CP_SP, init_params_list_sp, can_recv, can_send)
 
-  return interfaces[CP.carFingerprint](CP, CP_SP)
+  CI = interfaces[CP.carFingerprint](CP, CP_SP)
+  CI.CP_AC = CP_AC
+  return CI
 
 
 def get_demo_car_params():
