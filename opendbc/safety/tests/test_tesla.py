@@ -11,7 +11,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.can import CANDefine
 import opendbc.safety.tests.common as common
 from opendbc.safety.tests.libsafety import libsafety_py
-from opendbc.safety.tests.common import CANPackerSafety, away_round, round_speed, speeds_within_delta
+from opendbc.safety.tests.common import CANPackerSafety, away_round, make_msg, round_speed, speeds_within_delta
 
 from opendbc.sunnypilot.car.tesla.values import TeslaSafetyFlagsSP
 
@@ -209,7 +209,7 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
       self.assertNotEqual(autopark_active, self._tx(self._angle_cmd_msg(0, True)))
       self.assertNotEqual(autopark_active, self._tx(self._long_control_msg(0, acc_state=self.acc_states["ACC_CANCEL_GENERIC_SILENT"])))
       self.assertNotEqual(autopark_active or not self.LONGITUDINAL, self._tx(self._long_control_msg(0, acc_state=self.acc_states["ACC_ON"])))
-      self.assertEqual(0 if autopark_active else -1, self.safety.safety_fwd_hook(2, MSG_APS_eacMonitor))
+      self.assertEqual(0 if autopark_active else -1, self.safety.safety_fwd_hook(make_msg(2, MSG_APS_eacMonitor)))
 
       # Regain controls when Autopark disables
       self._rx(self._pcm_status_msg(True, 0))
@@ -236,12 +236,12 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
 
     # stock system sends no LKAS -> no forwarding, and OP is allowed to TX
     self.assertEqual(1, self._rx(no_lkas_msg_cam))
-    self.assertEqual(-1, self.safety.safety_fwd_hook(2, no_lkas_msg_cam.addr))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(no_lkas_msg_cam))
     self.assertTrue(self._tx(no_lkas_msg))
 
     # stock system sends LKAS -> forwarding, and OP is not allowed to TX
     self.assertEqual(1, self._rx(lkas_msg_cam))
-    self.assertEqual(0, self.safety.safety_fwd_hook(2, lkas_msg_cam.addr))
+    self.assertEqual(0, self.safety.safety_fwd_hook(lkas_msg_cam))
     self.assertFalse(self._tx(no_lkas_msg))
 
   def test_stock_lkas_not_latched_while_engaged(self):
@@ -252,7 +252,7 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
       lkas_msg_cam = self._angle_cmd_msg(0, state=self.steer_control_types['LANE_KEEP_ASSIST'], bus=2)
       self.assertEqual(1, self._rx(lkas_msg_cam))
       engaged = controls_allowed or controls_allowed_lateral
-      self.assertEqual(-1 if engaged else 0, self.safety.safety_fwd_hook(2, lkas_msg_cam.addr))
+      self.assertEqual(-1 if engaged else 0, self.safety.safety_fwd_hook(lkas_msg_cam))
 
   # Tesla uses get_max_angle_delta_vm and get_max_angle_vm for real lateral accel and jerk limits
   # TODO: integrate this into AngleSteeringSafetyTest
@@ -352,12 +352,12 @@ class TestTeslaStockSafety(TestTeslaSafetyBase):
 
     # stock system sends no AEB -> no forwarding, and OP is allowed to TX
     self.assertEqual(1, self._rx(no_aeb_msg_cam))
-    self.assertEqual(0, self.safety.safety_fwd_hook(2, no_aeb_msg_cam.addr))
+    self.assertEqual(0, self.safety.safety_fwd_hook(no_aeb_msg_cam))
     self.assertTrue(self._tx(no_aeb_msg))
 
     # stock system sends AEB -> forwarding, and OP is not allowed to TX
     self.assertEqual(1, self._rx(aeb_msg_cam))
-    self.assertEqual(0, self.safety.safety_fwd_hook(2, aeb_msg_cam.addr))
+    self.assertEqual(0, self.safety.safety_fwd_hook(aeb_msg_cam))
     self.assertFalse(self._tx(no_aeb_msg))
 
 
@@ -382,12 +382,12 @@ class TestTeslaLongitudinalSafety(TestTeslaSafetyBase):
 
     # stock system sends no AEB -> no forwarding, and OP is allowed to TX
     self.assertEqual(1, self._rx(no_aeb_msg_cam))
-    self.assertEqual(-1, self.safety.safety_fwd_hook(2, no_aeb_msg_cam.addr))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(no_aeb_msg_cam))
     self.assertTrue(self._tx(no_aeb_msg))
 
     # stock system sends AEB -> forwarding, and OP is not allowed to TX
     self.assertEqual(1, self._rx(aeb_msg_cam))
-    self.assertEqual(0, self.safety.safety_fwd_hook(2, aeb_msg_cam.addr))
+    self.assertEqual(0, self.safety.safety_fwd_hook(aeb_msg_cam))
     self.assertFalse(self._tx(no_aeb_msg))
 
   def test_prevent_reverse(self):

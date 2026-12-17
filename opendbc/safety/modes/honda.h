@@ -506,12 +506,12 @@ static safety_config honda_bosch_init(uint16_t param) {
   return ret;
 }
 
-static bool honda_nidec_fwd_hook(int bus_num, int addr) {
+static bool honda_nidec_fwd_hook(const CANPacket_t *msg) {
   bool block_msg = false;
 
-  if (bus_num == 2) {
+  if (msg->bus == 2U) {
     // forwarded if stock AEB is active
-    bool is_brake_msg = addr == 0x1FA;
+    bool is_brake_msg = msg->addr == 0x1FAU;
     block_msg = is_brake_msg && !safety.honda_fwd_brake;
   }
 

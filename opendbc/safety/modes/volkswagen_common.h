@@ -13,6 +13,8 @@ static const uint16_t FLAG_VOLKSWAGEN_LONG_CONTROL = 1;
 #define MSG_GRA_ACC_01       0x12BU   // TX by OP, ACC control buttons for cancel/resume
 #define MSG_ACC_07           0x12EU   // TX by OP, ACC control instructions to the drivetrain coordinator
 #define MSG_ACC_02           0x30CU   // TX by OP, ACC HUD data to the instrument cluster
+#define MSG_ACC_04           0x324U   // acspilot: TX by OP, ACC HUD data to the instrument cluster
+#define MSG_ACC_13           0x2A7U   // acspilot: TX by OP, ACC HUD data to the instrument cluster
 #define MSG_LDW_02           0x397U   // TX by OP, Lane line recognition and text alerts
 #define MSG_MOTOR_14         0x3BEU   // RX from ECU, for brake switch status
 
@@ -84,6 +86,19 @@ static uint32_t volkswagen_mxb_compute_crc(const CANPacket_t *msg) {
   }
   if (msg->addr == MSG_GRA_ACC_01) {
     salt = (uint8_t[]){0x6A, 0x38, 0xB4, 0x27, 0x22, 0xEF, 0xE1, 0xBB, 0xF8, 0x80, 0x84, 0x49, 0xC7, 0x9E, 0x1E, 0x2B}[counter];
+  }
+  // acspilot: stock ACC messages on the camera bus
+  if (msg->addr == MSG_ACC_02) {
+    salt = 0x0FU;
+  }
+  if (msg->addr == MSG_ACC_04) {
+    salt = 0x27U;
+  }
+  if (msg->addr == MSG_ACC_06) {
+    salt = (uint8_t[]){0x37, 0x7D, 0xF3, 0xA9, 0x18, 0x46, 0x6D, 0x4D, 0x3D, 0x71, 0x92, 0x9C, 0xE5, 0x32, 0x10, 0xB9}[counter];
+  }
+  if (msg->addr == MSG_ACC_07) {
+    salt = (uint8_t[]){0xF8, 0xE5, 0x97, 0xC9, 0xD6, 0x07, 0x47, 0x21, 0x66, 0xDD, 0xCF, 0x6F, 0xA1, 0x94, 0x74, 0x63}[counter];
   }
   return volkswagen_compute_crc(msg, GET_LEN(msg), salt);
 }

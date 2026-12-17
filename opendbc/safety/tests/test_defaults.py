@@ -127,9 +127,9 @@ class TestSafetyRedundancy(common.SafetyTestBase):
 
   def test_fwd_decision_mismatch(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.allOutput, 1)
-    self.assertEqual(self.safety.safety_fwd_hook(0, 0x123), 2)
+    self.assertEqual(self.safety.safety_fwd_hook(common.make_msg(0, 0x123)), 2)
     self._flip_b(ffi.offsetof("SafetyState", "relay_malfunction") * 8)
-    self.assertEqual(self.safety.safety_fwd_hook(0, 0x123), 2)
+    self.assertEqual(self.safety.safety_fwd_hook(common.make_msg(0, 0x123)), 2)
     self._assert_fault()
 
   def test_state_mismatch(self):

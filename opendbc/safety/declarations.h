@@ -78,6 +78,8 @@
 // used to represent floating point vehicle speed in a sample_t
 #define VEHICLE_SPEED_FACTOR 1000.0f
 #define MAX_RT_INTERVAL 250000U
+// acspilot: number of messages whose counters are tracked by the VW MQB safety mode
+#define VOLKSWAGEN_MQB_COUNTER_SLOTS 5
 
 // Conversions
 #define KPH_TO_MS (1.0f / 3.6f)
@@ -229,7 +231,7 @@ typedef bool (*get_quality_flag_valid_t)(const CANPacket_t *msg);
 typedef safety_config (*safety_hook_init)(uint16_t param);
 typedef void (*rx_hook)(const CANPacket_t *msg);
 typedef bool (*tx_hook)(const CANPacket_t *msg);  // returns true if the message is allowed
-typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the message should be blocked from forwarding
+typedef bool (*fwd_hook)(const CANPacket_t *msg);  // returns true if the message should be blocked from forwarding
 
 typedef struct {
   safety_hook_init init;
@@ -281,6 +283,12 @@ typedef struct {
   int steer_power_last;
   struct sample_t meas;          // last 6 steer curvatures
 } CurvatureSteeringState;
+
+// acspilot: last counter of a message sent to the car by either the fwd or the tx hook
+typedef struct {
+  bool seen;
+  uint8_t last_counter;
+} MqbCounterState;
 
 typedef struct {
   // This can be set by the safety hooks
@@ -352,6 +360,12 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
+
+  // acspilot
+  bool volkswagen_mqb_stock_acc_engaged;         // set in the fwd hook from ACC_06 on the camera bus
+  bool volkswagen_mqb_tx_attempted;              // openpilot has attempted a transmission since the safety mode was set
+  uint32_t volkswagen_mqb_long_allowed_last_ts;  // last time longitudinal was allowed, ignoring the gas pedal
+  MqbCounterState volkswagen_mqb_counters[VOLKSWAGEN_MQB_COUNTER_SLOTS];
 
   // sunnypilot
   int gas_interceptor_prev;
@@ -450,7 +464,7 @@ typedef struct {
   const safety_hooks *hooks;
 } safety_hook_config;
 
-int safety_fwd_hook(int bus_num, int addr);
+int safety_fwd_hook(const CANPacket_t *msg);
 int set_safety_hooks(uint16_t mode, uint16_t param);
 
 extern const safety_hooks chrysler_cusw_hooks;

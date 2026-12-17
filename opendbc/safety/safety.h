@@ -249,16 +249,16 @@ static int get_fwd_bus(int bus_num) {
   return destination_bus;
 }
 
-static int fwd_hook_copy(int bus_num, int addr) {
+static int fwd_hook_copy(const CANPacket_t *msg) {
   bool blocked = safety.relay_malfunction || safety_setup.current_safety_config.disable_forwarding;
 
   // Block messages that are being checked for relay malfunctions. Safety modes can opt out of this
   // in the case of selective AEB forwarding
-  const int destination_bus = get_fwd_bus(bus_num);
+  const int destination_bus = get_fwd_bus((int)msg->bus);
   if (!blocked) {
     for (int i = 0; i < safety_setup.current_safety_config.tx_msgs_len; i++) {
       const CanMsg *m = &safety_setup.current_safety_config.tx_msgs[i];
-      if (m->check_relay && !m->disable_static_blocking && (m->addr == (uint32_t)addr) && (m->bus == (unsigned int)destination_bus)) {
+      if (m->check_relay && !m->disable_static_blocking && (m->addr == msg->addr) && (m->bus == (unsigned int)destination_bus)) {
         blocked = true;
         break;
       }
@@ -266,7 +266,7 @@ static int fwd_hook_copy(int bus_num, int addr) {
   }
 
   if (!blocked && (safety_setup.current_hooks->fwd != NULL)) {
-    blocked = safety_setup.current_hooks->fwd(bus_num, addr);
+    blocked = safety_setup.current_hooks->fwd(msg);
   }
 
   return blocked ? -1 : destination_bus;
@@ -440,11 +440,11 @@ bool safety_tx_hook(CANPacket_t *msg) {
   return allowed;
 }
 
-int safety_fwd_hook(int bus_num, int addr) {
+int safety_fwd_hook(const CANPacket_t *msg) {
   current_copy = &safety_b;
-  int destination_bus_b = fwd_hook_copy(bus_num, addr);
+  int destination_bus_b = fwd_hook_copy(msg);
   current_copy = &safety_a;
-  int destination_bus = fwd_hook_copy(bus_num, addr);
+  int destination_bus = fwd_hook_copy(msg);
   (void)safety_redundancy_check(destination_bus == destination_bus_b);
   return destination_bus;
 }
